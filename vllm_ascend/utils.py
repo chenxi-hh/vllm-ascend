@@ -1801,6 +1801,19 @@ def is_c8_mxfp_kv_quant(vllm_config: VllmConfig) -> bool:
     return cache_config is not None and cache_config.cache_dtype == C8_MXFP_KV_CACHE_DTYPE
 
 
+# Enabled with ``--kv-cache-dtype mxfp4`` (QK MXFP4 dynamic + V MXFP4 static
+# per-channel, ModelSlim C4). Like C8, the checkpoint recipe (fa_v.scale) is
+# loaded when present; it is not the switch.
+C4_MXFP_KV_CACHE_DTYPE = "mxfp4"
+
+
+def is_c4_mxfp_kv_quant(vllm_config: VllmConfig) -> bool:
+    # Same tolerance as is_c8_mxfp_kv_quant: a missing cache_config (e.g.
+    # SimpleNamespace in tests) means the mxfp4 KV cache dtype is not enabled.
+    cache_config = getattr(vllm_config, "cache_config", None)
+    return cache_config is not None and cache_config.cache_dtype == C4_MXFP_KV_CACHE_DTYPE
+
+
 def is_qfa_int8_kv_quant(vllm_config: VllmConfig | None) -> bool:
     """Weight-driven: the ModelSlim config detects QK_INT8_DYNAMIC_V_INT8.
 
@@ -1859,9 +1872,10 @@ def refresh_block_size(vllm_config):
     if cache_config.block_size is None:
         cache_config.block_size = 128
 
-    if is_c8_mxfp_kv_quant(vllm_config):
+    if is_c8_mxfp_kv_quant(vllm_config) or is_c4_mxfp_kv_quant(vllm_config):
         # Preserve explicit sizes across the generic 128-token override below.
-        # The loaded backends resolve the page size before cache planning.
+        # The loaded backends resolve the page size before cache planning;
+        # the platform hook rejects explicit sizes the backend cannot run.
         return
 
     if not scheduler_config or not model_config:

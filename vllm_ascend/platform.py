@@ -59,6 +59,7 @@ from vllm_ascend.utils import (
     bootstrap_custom_op_env,
     check_kv_extra_config,
     enable_sfa_dcp,
+    is_c4_mxfp_kv_quant,
     is_c8_mxfp_kv_quant,
     is_decoder_append_prefill_scheduler,
     is_moe_model,
@@ -801,7 +802,9 @@ class NPUPlatform(Platform):
         if _get_deepseek_v4_variant(model_config) == "V4.1":
             return
 
-        if getattr(cache_config, "user_specified_block_size", False) and is_c8_mxfp_kv_quant(vllm_config):
+        if getattr(cache_config, "user_specified_block_size", False) and (
+            is_c8_mxfp_kv_quant(vllm_config) or is_c4_mxfp_kv_quant(vllm_config)
+        ):
             cls._validate_explicit_mxfp_block_size(vllm_config)
 
         super().update_block_size_for_backend(vllm_config)

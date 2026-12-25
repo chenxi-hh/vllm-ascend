@@ -64,6 +64,10 @@ from vllm_ascend.attention.attention_c8_mxfp import (
     mxfp_cache_spec,
     mxfp_cache_views_for_spec,
 )
+from vllm_ascend.attention.attention_c4_mxfp import (
+    mxfp4_cache_spec,
+    mxfp4_cache_views_for_spec,
+)
 from vllm_ascend.attention.attention_int8_gqa import (
     qfa_int8_cache_spec,
     qfa_int8_paged_cache_views,
@@ -114,6 +118,7 @@ from vllm_ascend.utils import (
     calc_split_factor,
     enable_sfa,
     get_kv_cache_tensor_layers,
+    is_c4_mxfp_kv_quant,
     is_c8_mxfp_kv_quant,
     is_hidden_state_cache_spec,
     is_qfa_int8_kv_quant,
@@ -243,6 +248,12 @@ def _collect_cache_layouts(vllm_config: VllmConfig):
             and getattr(attn_module, "kv_cache_dtype", "mxfp8") == "mxfp8"
         ):
             spec = mxfp_cache_spec(spec)
+        elif (
+            full_attention
+            and is_c4_mxfp_kv_quant(vllm_config)
+            and getattr(attn_module, "kv_cache_dtype", "mxfp4") == "mxfp4"
+        ):
+            spec = mxfp4_cache_spec(spec)
         elif full_attention and is_qfa_int8_kv_quant(vllm_config):
             spec = qfa_int8_cache_spec(spec)
         spec = bridge_attention_layout(replace(configs[layer_name], spec=spec))
@@ -1303,6 +1314,12 @@ def _allocate_kv_cache(
                     # One packet-backed allocation holds K, V and both scales.
                     kv_cache_raw_tensors[layer_name] = _allocate_int8_cache_tensor(layer_size, alignment, device)
                     continue
+                if is_c4_mxfp_kv_quant(vllm_config):
+                    # One packet allocation: [K | K_scale | V]. The mode-14
+                    # kernel consumes V's static scale as a separate tensor,
+                    # so there is no V-scale section to seed.
+                    kv_cache_raw_tensors[layer_name] = _allocate_int8_cache_tensor(layer_size, alignment, device)
+                    continue
                 if is_qfa_int8_kv_quant(vllm_config):
                     # One packet allocation: K + FP32 K_descale + V.
                     kv_cache_raw_tensors[layer_name] = _allocate_int8_cache_tensor(layer_size, alignment, device)
@@ -1854,6 +1871,18 @@ def _reshape_kv_cache_v2(
                 if not isinstance(raw_cache, torch.Tensor):
                     raise ValueError("C8_MXFP requires one combined raw allocation per layer.")
                 kv_caches[layer_name] = mxfp_cache_views_for_spec(raw_cache, kv_cache_spec, kernel_block_size)
+                continue
+
+            if (
+                qwen4_cache_layout is None
+                and type(kv_cache_spec) is FullAttentionSpec
+                and kv_cache_spec.dtype == torch.uint8
+                and is_c4_mxfp_kv_quant(vllm_config)
+            ):
+                raw_cache = kv_cache_raw_tensors[layer_name]
+                if not isinstance(raw_cache, torch.Tensor):
+                    raise ValueError("C4_MXFP requires one combined raw allocation per layer.")
+                kv_caches[layer_name] = mxfp4_cache_views_for_spec(raw_cache, kv_cache_spec, kernel_block_size)
                 continue
 
             if type(kv_cache_spec) is FullAttentionSpec and is_qfa_int8_kv_quant(vllm_config):

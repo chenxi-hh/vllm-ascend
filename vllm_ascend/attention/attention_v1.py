@@ -648,13 +648,14 @@ class AscendAttentionBackendImpl(AttentionImpl):
         if self.kv_cache_dtype in [torch.float16, torch.bfloat16, torch.float32]:
             self.enable_c8_quant = False
         else:
-            from vllm_ascend.utils import is_c8_mxfp_kv_quant, is_qfa_int8_kv_quant
+            from vllm_ascend.utils import is_c4_mxfp_kv_quant, is_c8_mxfp_kv_quant, is_qfa_int8_kv_quant
 
             # MXFP8 / QFA-INT8 are switched on by --kv-cache-dtype itself, so
             # they must not be gated by the recipe-derived C8 flag.
             if (
                 not self.enable_c8_quant
                 and not is_c8_mxfp_kv_quant(self.vllm_config)
+                and not is_c4_mxfp_kv_quant(self.vllm_config)
                 and not is_qfa_int8_kv_quant(self.vllm_config)
             ):
                 raise ValueError(

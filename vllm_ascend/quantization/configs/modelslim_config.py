@@ -45,6 +45,7 @@ from vllm.model_executor.models.utils import WeightsMapper
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.utils import (
     ASCEND_QUANTIZATION_METHOD,
+    C4_MXFP_KV_CACHE_DTYPE,
     C8_MXFP_KV_CACHE_DTYPE,
     calc_split_factor,
     is_hif8_c8_kv_quant,
@@ -1009,6 +1010,17 @@ class AscendModelSlimConfig(QuantizationConfig):
                 from ..methods.kv_cache.mxfp_c8 import AscendC8MXFPKVCacheAttentionMethod
 
                 scheme = AscendC8MXFPKVCacheAttentionMethod(self.quant_description, prefix)
+            elif self.enable_mxfp_c4_quant and self._is_full_attention_layer(layer):
+                if self._has_mxfp_c4_recipe is False:
+                    logger.warning_once(
+                        "[quantization] --kv-cache-dtype mxfp4 is set but the checkpoint "
+                        "carries no MXFP4 KV recipe; V scales fall back to the neutral default."
+                    )
+                else:
+                    logger.info_once("[quantization] C4 MXFP4 KV cache enabled (--kv-cache-dtype mxfp4).")
+                from ..methods.kv_cache.mxfp_c4 import AscendC4MXFPKVCacheAttentionMethod
+
+                scheme = AscendC4MXFPKVCacheAttentionMethod(self.quant_description, prefix)
             elif self.enable_qfa_int8_quant and self._is_full_attention_layer(layer):
                 # QFA INT8 KV cache: no recipe gate (the mxfp8 precedent);
                 # the checkpoint's fa_v.scale (per-head FP32) maps onto
@@ -1112,6 +1124,19 @@ class AscendModelSlimConfig(QuantizationConfig):
         return vllm_config.cache_config.cache_dtype == C8_MXFP_KV_CACHE_DTYPE
 
     @property
+    def enable_mxfp_c4_quant(self) -> bool:
+        """C4-MXFP is enabled with ``--kv-cache-dtype mxfp4``.
+
+        Same model-config-time semantics as enable_mxfp_c8_quant: False while
+        no engine config is assembled, so no quant-config constructor or
+        mapper may take a C4 decision through this switch.
+        """
+        vllm_config = get_current_vllm_config_or_none()
+        if vllm_config is None:
+            return False
+        return vllm_config.cache_config.cache_dtype == C4_MXFP_KV_CACHE_DTYPE
+
+    @property
     def enable_qfa_int8_quant(self) -> bool:
         """QFA INT8-GQA KV cache: weight-driven scheme detection.
 
@@ -1141,13 +1166,25 @@ class AscendModelSlimConfig(QuantizationConfig):
         )
 
     @property
+    def _has_mxfp_c4_recipe(self) -> bool:
+        """Whether the checkpoint carries an MXFP4 KV recipe (per-layer
+        ``quant_type``; the C4 exporter writes no model-wide kv_cache_type).
+        This is NOT the switch -- ``--kv-cache-dtype mxfp4`` is; the recipe
+        only decides whether the fa_v.scale weights are expected."""
+        return any(
+            key.endswith(_MXFP_C8_LAYER_QUANT_TYPE_SUFFIX) and value == _MXFP_C4_LAYER_QUANT_TYPE
+            for key, value in self.quant_description.items()
+        )
+
+    @property
     def _ignore_unexpected_suffixes(self) -> tuple[str, ...]:
         base = QuantizationConfig._ignore_unexpected_suffixes
-        if self.enable_mxfp_c8_quant:
-            # FAKQuant parameters that MXFP8 has no home for: K and Q are
-            # quantized dynamically at runtime, so their checkpoint scales
-            # have no parameter to land on. Without these AutoWeightsLoader
-            # rejects the checkpoint outright.
+        if self.enable_mxfp_c8_quant or self.enable_mxfp_c4_quant:
+            # FAKQuant parameters that static-V MXFP has no home for: K and Q
+            # are quantized dynamically at runtime, so their checkpoint
+            # scales have no parameter to land on. Without these
+            # AutoWeightsLoader rejects the checkpoint outright. (The C4
+            # mapper already drops the fa_* keys it knows about.)
             return (*base, *_MXFP_UNUSED_FA_SUFFIXES)
         return base
 
